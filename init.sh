@@ -110,35 +110,55 @@ for file do
     [ -f "$file" ] && [ ! -L "$file" ] || fail "Перевірте файл комплекту $file"
 done
 
-# Готуємо файли окремо, у тій самій файловій системі, що й проєкт.
-created=no
+# Відкат обмежений першою й останньою папками, які створив цей запуск.
+first_created=''
+created=''
+create_target() {
+    path=$target
+    while [ ! -d "$path" ]; do
+        part=${path##*/}
+        case $part in
+            ''|.) ;;
+            ..) fail 'Вкажіть шлях без переходу через відсутню папку.' ;;
+            *) set -- "$part" "$@" ;;
+        esac
+        path=${path%/*}
+        path=${path:-/}
+    done
+    for part do
+        path=${path%/}/$part
+        mkdir "$path" 2>/dev/null || fail "Не вдалося створити папку $path"
+        first_created=${first_created:-$path}
+        created=$path
+    done
+}
+
 stage=''
+publishing=no
 cleanup() {
     trap '' HUP INT TERM
     if [ -n "$stage" ]; then
-        # Перенесення .sdd завершує встановлення. До цього моменту
-        # прибираємо лише власні посилання, навіть якщо файл вже замінили.
-        if [ -d "$stage/.sdd" ]; then
+        # До перенесення .sdd прибираємо тільки вже перенесені незмінені файли.
+        if [ "$publishing" = yes ] && [ -d "$stage/.sdd" ]; then
             for file in AGENTS.md CLAUDE.md SDD-GUIDE.md; do
-                if [ ! -L "$file" ] && [ "$file" -ef "$stage/$file" ] && cmp -s "$file" "$src/$file"; then
+                if [ ! -e "$stage/$file" ] && [ ! -L "$file" ] && [ -f "$file" ] &&
+                   cmp -s "$file" "$src/$file"; then
                     rm -f "$file"
                 fi
             done
         fi
         rm -rf "$stage"
     fi
-    if [ "$created" = yes ] && [ . -ef "$target" ]; then
-        rmdir "$target" 2>/dev/null || :
-    fi
+    while [ -n "$created" ]; do
+        rmdir "$created" 2>/dev/null || break
+        [ "$created" != "$first_created" ] || break
+        created=${created%/*}
+    done
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-if [ ! -d "$target" ]; then
-    mkdir -p "$parent" 2>/dev/null || fail "Не вдалося створити батьківську папку $parent"
-    mkdir "$target" 2>/dev/null || fail "Не вдалося створити папку $target"
-    created=yes
-fi
+if [ ! -d "$target" ]; then create_target; fi
 [ ! -L "$target" ] || fail 'Виявлено символічне посилання. Встановлення скасовано.'
 cd -P "$target"
 contents=$(ls -Aq)
@@ -149,14 +169,17 @@ for file do
     cp "$src/$file" "$stage/$file" || fail "Не вдалося скопіювати $file. Встановлення скасовано."
 done
 
-# ln без -f не перезаписує файлів, які могли з’явитися під час копіювання.
+# mv -n може пропустити наявний файл навіть з кодом 0. Перевіряємо
+# також джерело. Папка .sdd переходить останньою й завершує встановлення.
 contents=$(ls -Aq)
 [ "$contents" = "$stage" ] || fail 'У папці з’явилися інші файли. Встановлення скасовано.'
-ln "$stage/AGENTS.md" "$stage/CLAUDE.md" "$stage/SDD-GUIDE.md" . ||
-    fail 'Не вдалося розмістити інструкції у папці проєкту.'
-mv -n "$stage/.sdd" .
-[ ! -d "$stage/.sdd" ] || fail 'Папка .sdd вже існує. Встановлення скасовано.'
-created=no
+publishing=yes
+for file in AGENTS.md CLAUDE.md SDD-GUIDE.md .sdd; do
+    if ! mv -n "$stage/$file" . || [ -e "$stage/$file" ]; then
+        fail "Не вдалося розмістити $file у папці проєкту. Встановлення скасовано."
+    fi
+done
+created=''
 printf '\n%s✓ SDD Kit встановлено%s\n\n' "$green" "$reset"
 printf '1. Відкрийте папку в редакторі\n   %s\n' "$PWD"
 printf '2. Прочитайте SDD-GUIDE.md.\n3. Попросіть агента прочитати AGENTS.md і опишіть свій проєкт.\n'

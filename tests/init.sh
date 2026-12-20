@@ -128,23 +128,64 @@ for mode in error signal foreign; do
     diff -r "$clone/kit" "$mode"
 done
 
-check 'стороння папка .sdd і правки користувача на останньому кроці'
+check 'встановлення без доступу до ln'
+cat > "$root/tools/ln" <<'STUB'
+#!/bin/sh
+echo 'Hard links are not supported' >&2
+exit 1
+STUB
+chmod +x "$root/tools/ln"
+PATH="$root/tools:$PATH" "$init" no-links > "$root/log" 2>&1
+diff -r "$clone/kit" no-links
+
+check 'відкат вкладеного шляху до наявної порожньої папки'
+mkdir existing
+if FAULT=error PATH="$root/tools:$PATH" "$init" existing/a/b/proj > "$root/log" 2>&1; then exit 1; fi
+grep -q CLAUDE.md "$root/log"
+[ -d existing ]
+[ -z "$(ls -A existing)" ]
+
+check 'відкат шляху з повторним роздільником'
+if FAULT=error PATH="$root/tools:$PATH" "$init" existing//a/./b/proj > "$root/log" 2>&1; then exit 1; fi
+grep -q CLAUDE.md "$root/log"
+[ -d existing ]
+[ -z "$(ls -A existing)" ]
+
 cat > "$root/tools/mv" <<'STUB'
 #!/bin/sh
 set -eu
-mkdir .sdd
-printf 'keep' > .sdd/data
-printf 'edited' > CLAUDE.md
+case "$FAULT:$2" in
+    conflict:*/CLAUDE.md) printf 'keep' > CLAUDE.md ;;
+    move_error:*/.sdd) exit 3 ;;
+    skip:*/.sdd) exit 0 ;;
+    late:*/.sdd)
+        mkdir .sdd
+        printf 'keep' > .sdd/data
+        printf 'edited' > CLAUDE.md ;;
+esac
 exec "$REAL_MV" "$@"
 STUB
 chmod +x "$root/tools/mv"
 REAL_MV=$(command -v mv)
 export REAL_MV
-if FAULT=late PATH="$root/tools:$PATH" "$init" late > "$root/log" 2>&1; then exit 1; fi
-[ "$(cat late/CLAUDE.md)" = edited ]
-[ "$(cat late/.sdd/data)" = keep ]
-[ ! -e late/AGENTS.md ]
-[ ! -e late/SDD-GUIDE.md ]
-[ "$(ls -A late/.sdd)" = data ]
-[ "$(ls -A late | wc -l)" -eq 2 ]
+
+for mode in move_error skip conflict late; do
+    check "відкат під час перенесення файлів ($mode)"
+    dest="existing/$mode/sub/project"
+    if FAULT=$mode PATH="$root/tools:$PATH" "$init" "$dest" > "$root/log" 2>&1; then exit 1; fi
+    grep -q 'Не вдалося розмістити' "$root/log"
+    case $mode in
+        move_error|skip) [ ! -e "existing/$mode" ] ;;
+        conflict)
+            [ "$(ls -A "$dest")" = CLAUDE.md ]
+            [ "$(cat "$dest/CLAUDE.md")" = keep ] ;;
+        late)
+            [ "$(cat "$dest/CLAUDE.md")" = edited ]
+            [ "$(cat "$dest/.sdd/data")" = keep ]
+            [ ! -e "$dest/AGENTS.md" ]
+            [ ! -e "$dest/SDD-GUIDE.md" ]
+            [ "$(ls -A "$dest/.sdd")" = data ]
+            [ "$(ls -A "$dest" | wc -l)" -eq 2 ] ;;
+    esac
+done
 printf 'PASS %s\n' "$count"
