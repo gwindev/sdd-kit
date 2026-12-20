@@ -1,0 +1,9 @@
+.DS_Store
+.idea/
+.datagrip/
+.vscode/
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+.sdd/local/
